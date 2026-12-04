@@ -31,4 +31,16 @@ public class TxnMqTransactionalService {
             call.run();
         }
     }
+
+    /**
+     * 在嵌套保存点事务中执行指定逻辑
+     *
+     * @param call 事务内执行的回调
+     */
+    @Transactional(rollbackFor = Exception.class, propagation = Propagation.NESTED)
+    public void nested(Runnable call) {
+        if (call != null) {
+            call.run();
+        }
+    }
 }

@@ -175,6 +175,9 @@ public class TransactionalMqRealSendConsumeTest {
         }
     }
 
+    /**
+     * 重建集成测试使用的事务消息表，并应用当前版本的迁移。
+     */
     private void rebuildSchemaIfOutdated() {
         this.dropTable("TXN_CONSUMED_MESSAGE_HISTORY");
         this.dropTable("TXN_CONSUMED_MESSAGE");
@@ -183,7 +186,9 @@ public class TransactionalMqRealSendConsumeTest {
         this.dropTable("TXN_MESSAGE");
         ResourceDatabasePopulator populator = new ResourceDatabasePopulator(
                 new ClassPathResource("transactionalmq/db/migration/oracle/V1__init.sql"),
-                new ClassPathResource("transactionalmq/db/migration/oracle/V2__consume_retry.sql"));
+                new ClassPathResource("transactionalmq/db/migration/oracle/V2__consume_retry.sql"),
+                new ClassPathResource("transactionalmq/db/migration/oracle/V3__message_history_replay_index.sql"),
+                new ClassPathResource("transactionalmq/db/migration/oracle/V4__message_send_order.sql"));
         DatabasePopulatorUtils.execute(populator, this.jdbcTemplate.getDataSource());
     }
 

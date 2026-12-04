@@ -22,6 +22,12 @@ final class TransactionalMessageEntityMapper {
     private TransactionalMessageEntityMapper() {
     }
 
+    /**
+     * 将消息记录转换为主表实体
+     *
+     * @param record 消息记录
+     * @return 主表实体
+     */
     static TransactionalMessageEntity toEntity(TransactionalMessageRecord record) {
         if (record == null) {
             return null;
@@ -42,6 +48,7 @@ final class TransactionalMessageEntityMapper {
         entity.setBizKey(record.getBizKey());
         entity.setMessageStatus(defaultMessageStatus(record.getMessageStatus()));
         entity.setNextDispatchTime(record.getNextDispatchTime());
+        entity.setSendOrder(defaultSendOrder(record.getSendOrder()));
         entity.setOriginalMessageId(record.getOriginalMessageId());
         entity.setRetryCount(defaultRetryCount(record.getRetryCount()));
         entity.setConsumerCode(record.getConsumerCode());
@@ -54,6 +61,12 @@ final class TransactionalMessageEntityMapper {
         return entity;
     }
 
+    /**
+     * 将主表或历史表实体转换为消息记录
+     *
+     * @param entity 消息实体
+     * @return 消息记录
+     */
     static TransactionalMessageRecord toRecord(TransactionalMessageEntity entity) {
         if (entity == null) {
             return null;
@@ -73,6 +86,7 @@ final class TransactionalMessageEntityMapper {
         record.setBizKey(entity.getBizKey());
         record.setMessageStatus(entity.getMessageStatus());
         record.setNextDispatchTime(entity.getNextDispatchTime());
+        record.setSendOrder(entity.getSendOrder());
         record.setOriginalMessageId(entity.getOriginalMessageId());
         record.setRetryCount(defaultRetryCount(entity.getRetryCount()));
         record.setConsumerCode(entity.getConsumerCode());
@@ -85,6 +99,12 @@ final class TransactionalMessageEntityMapper {
         return record;
     }
 
+    /**
+     * 将消息记录转换为历史表实体
+     *
+     * @param record 消息记录
+     * @return 历史表实体
+     */
     static TransactionalMessageHistoryEntity toHistoryEntity(TransactionalMessageRecord record) {
         if (record == null) {
             return null;
@@ -105,6 +125,7 @@ final class TransactionalMessageEntityMapper {
         entity.setBizKey(record.getBizKey());
         entity.setMessageStatus(defaultMessageStatus(record.getMessageStatus()));
         entity.setNextDispatchTime(record.getNextDispatchTime());
+        entity.setSendOrder(defaultSendOrder(record.getSendOrder()));
         entity.setOriginalMessageId(record.getOriginalMessageId());
         entity.setRetryCount(defaultRetryCount(record.getRetryCount()));
         entity.setConsumerCode(record.getConsumerCode());
@@ -115,6 +136,16 @@ final class TransactionalMessageEntityMapper {
         entity.setDispatchToken(record.getDispatchToken());
         entity.setDispatchExpireTime(record.getDispatchExpireTime());
         return entity;
+    }
+
+    /**
+     * 将旧记录或未派发消息的顺序值补为数据库默认值
+     *
+     * @param sendOrder 现有顺序值
+     * @return 可持久化的顺序值
+     */
+    static String defaultSendOrder(String sendOrder) {
+        return sendOrder == null ? "0" : sendOrder;
     }
 
     /**

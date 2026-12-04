@@ -60,6 +60,10 @@ public class TransactionalMessageRecord extends BaseEntity<TransactionalMessageR
      */
     private Date nextDispatchTime;
     /**
+     * 投递成功时记录的顺序值，兼做同一时间精度内的版本标识
+     */
+    private String sendOrder;
+    /**
      * 原始消息 id
      */
     private String originalMessageId;
@@ -353,6 +357,24 @@ public class TransactionalMessageRecord extends BaseEntity<TransactionalMessageR
      */
     public void setNextDispatchTime(Date nextDispatchTime) {
         this.nextDispatchTime = nextDispatchTime;
+    }
+
+    /**
+     * 获取最近一次成功投递的顺序值
+     *
+     * @return 成功投递顺序值
+     */
+    public String getSendOrder() {
+        return this.sendOrder;
+    }
+
+    /**
+     * 设置最近一次成功投递的顺序值
+     *
+     * @param sendOrder 成功投递顺序值
+     */
+    public void setSendOrder(String sendOrder) {
+        this.sendOrder = sendOrder;
     }
 
     /**

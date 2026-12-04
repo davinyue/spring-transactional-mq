@@ -5,7 +5,7 @@
 
     <groupId>org.rdlinux</groupId>
     <artifactId>spring-transactional-mq-parent</artifactId>
-    <version>0.0.8</version>
+    <version>0.0.9</version>
     <packaging>pom</packaging>
 
     <name>spring-transactional-mq-parent</name>
@@ -65,7 +65,8 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
         <spring-boot.version>2.7.18</spring-boot.version>
-        <ez-mybatis.version>1.1.2.RS</ez-mybatis.version>
+        <ez-mybatis.version>1.1.3.RS</ez-mybatis.version>
+        <flyway-gaussdb.version>0.1.1</flyway-gaussdb.version>
         <maven.compiler.compilerVersion>1.8</maven.compiler.compilerVersion>
         <maven.compiler.plugin.version>3.8.0</maven.compiler.plugin.version>
         <maven.source.plugin.version>3.0.1</maven.source.plugin.version>
@@ -135,6 +136,11 @@
                 <groupId>org.rdlinux</groupId>
                 <artifactId>ez-mybatis-spring-boot-starter</artifactId>
                 <version>${ez-mybatis.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.rdlinux</groupId>
+                <artifactId>flyway-gaussdb</artifactId>
+                <version>${flyway-gaussdb.version}</version>
             </dependency>
             <dependency>
                 <groupId>org.rdlinux</groupId>

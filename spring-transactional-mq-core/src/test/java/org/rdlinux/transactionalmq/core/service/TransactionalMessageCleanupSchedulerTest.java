@@ -7,6 +7,8 @@ import java.lang.annotation.Annotation;
 import java.lang.reflect.Method;
 import java.util.Date;
 
+import org.rdlinux.transactionalmq.core.model.TransactionalMessageRecord;
+
 /**
  * 成功消息清理调度器测试
  */
@@ -106,6 +108,38 @@ public class TransactionalMessageCleanupSchedulerTest {
         @Override
         public int archiveSuccessMessage(org.rdlinux.transactionalmq.core.model.TransactionalMessageRecord record,
                                          Date cleanupBefore) {
+            return 0;
+        }
+
+        @Override
+        public java.util.List<org.rdlinux.transactionalmq.core.model.TransactionalMessageRecord> findReplayCandidates(
+                org.rdlinux.transactionalmq.api.model.MessageReplayRequest request, Date afterUpdateTime,
+                String afterId, int limit) {
+            return java.util.Collections.emptyList();
+        }
+
+        @Override
+        public int resetMessagesForReplay(java.util.List<String> ids, Date nextDispatchTime) {
+            return 0;
+        }
+
+        @Override
+        public java.util.List<org.rdlinux.transactionalmq.core.model.TransactionalMessageRecord> findHistoryReplayCandidates(
+                org.rdlinux.transactionalmq.api.model.MessageReplayRequest request, Date afterUpdateTime,
+                String afterId, int limit) {
+            return java.util.Collections.emptyList();
+        }
+
+        @Override
+        public int restoreHistoryMessagesForReplayBatch(
+                java.util.List<org.rdlinux.transactionalmq.core.model.TransactionalMessageRecord> records,
+                Date nextDispatchTime) {
+            return 0;
+        }
+
+        @Override
+        public int restoreHistoryMessageForReplay(
+                org.rdlinux.transactionalmq.core.model.TransactionalMessageRecord record, Date nextDispatchTime) {
             return 0;
         }
     }

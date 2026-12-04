@@ -72,6 +72,10 @@ public class TransactionalMessageEntity extends BaseEntity<TransactionalMessageE
      */
     private Date nextDispatchTime;
     /**
+     * 最近一次成功投递的顺序值，历史存量消息默认为 0
+     */
+    private String sendOrder;
+    /**
      * 原始消息 id
      */
     private String originalMessageId;

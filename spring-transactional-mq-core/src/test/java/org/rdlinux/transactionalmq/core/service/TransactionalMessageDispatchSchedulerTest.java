@@ -5,6 +5,7 @@ import org.junit.Test;
 import org.rdlinux.transactionalmq.common.enums.MqType;
 import org.rdlinux.transactionalmq.core.mq.MqProducerAdapter;
 import org.rdlinux.transactionalmq.core.mq.MqProducerRouter;
+import org.rdlinux.transactionalmq.core.model.TransactionalMessageRecord;
 import org.rdlinux.transactionalmq.core.repository.TransactionalMessageRepository;
 import org.rdlinux.transactionalmq.core.service.impl.MessageDispatchWakeupCoordinator;
 
@@ -206,6 +207,38 @@ public class TransactionalMessageDispatchSchedulerTest {
         @Override
         public int archiveSuccessMessage(org.rdlinux.transactionalmq.core.model.TransactionalMessageRecord record,
                                          Date cleanupBefore) {
+            return 0;
+        }
+
+        @Override
+        public List<org.rdlinux.transactionalmq.core.model.TransactionalMessageRecord> findReplayCandidates(
+                org.rdlinux.transactionalmq.api.model.MessageReplayRequest request, Date afterUpdateTime,
+                String afterId, int limit) {
+            return Collections.emptyList();
+        }
+
+        @Override
+        public int resetMessagesForReplay(List<String> ids, Date nextDispatchTime) {
+            return 0;
+        }
+
+        @Override
+        public List<org.rdlinux.transactionalmq.core.model.TransactionalMessageRecord> findHistoryReplayCandidates(
+                org.rdlinux.transactionalmq.api.model.MessageReplayRequest request, Date afterUpdateTime,
+                String afterId, int limit) {
+            return Collections.emptyList();
+        }
+
+        @Override
+        public int restoreHistoryMessagesForReplayBatch(
+                List<org.rdlinux.transactionalmq.core.model.TransactionalMessageRecord> records,
+                Date nextDispatchTime) {
+            return 0;
+        }
+
+        @Override
+        public int restoreHistoryMessageForReplay(
+                org.rdlinux.transactionalmq.core.model.TransactionalMessageRecord record, Date nextDispatchTime) {
             return 0;
         }
     }

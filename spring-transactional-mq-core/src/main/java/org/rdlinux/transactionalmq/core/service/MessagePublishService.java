@@ -1,6 +1,8 @@
 package org.rdlinux.transactionalmq.core.service;
 
+import lombok.extern.slf4j.Slf4j;
 import org.rdlinux.transactionalmq.api.model.ConsumeContext;
+import org.rdlinux.transactionalmq.api.model.MessageReplayRequest;
 import org.rdlinux.transactionalmq.api.model.TransactionalMessage;
 import org.rdlinux.transactionalmq.api.producer.TransactionalMessageSender;
 import org.rdlinux.transactionalmq.api.serialize.MessagePayloadSerializer;
@@ -9,21 +11,24 @@ import org.rdlinux.transactionalmq.common.enums.MqType;
 import org.rdlinux.transactionalmq.common.id.ObjectIdGenerator;
 import org.rdlinux.transactionalmq.core.model.TransactionalMessageRecord;
 import org.rdlinux.transactionalmq.core.mq.MqProducerRouter;
+import org.rdlinux.transactionalmq.core.repository.HistoryReplayBatchFallbackException;
 import org.rdlinux.transactionalmq.core.repository.TransactionalMessageRepository;
 import org.springframework.dao.DataIntegrityViolationException;
-import org.springframework.dao.DuplicateKeyException;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
-import java.sql.SQLException;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Date;
+import java.util.List;
 
 /**
  * 事务消息发布服务骨架
  */
+@Slf4j
 public class MessagePublishService implements TransactionalMessageSender {
 
     /**
@@ -32,9 +37,14 @@ public class MessagePublishService implements TransactionalMessageSender {
     private static final int MAX_ERROR_LENGTH = 1000;
 
     /**
-     * 高斯和 PostgreSQL 兼容数据库的唯一键冲突 SQLState。
+     * 单批主表回放查询与重置条数
      */
-    private static final String UNIQUE_VIOLATION_SQL_STATE = "23505";
+    private static final int REPLAY_BATCH_SIZE = 500;
+
+    /**
+     * 单批历史表回放查询与搬迁条数
+     */
+    private static final int HISTORY_REPLAY_BATCH_SIZE = 200;
 
     /**
      * 事务消息仓储
@@ -130,6 +140,78 @@ public class MessagePublishService implements TransactionalMessageSender {
     public <T> String sendWithParentAfter(MqType mqType, TransactionalMessage<T> message,
                                          ConsumeContext parentContext, Duration delay) {
         return this.doSave(mqType, message, parentContext, this.calculateNextDispatchTime(delay));
+    }
+
+    /**
+     * 回放指定时间段内已发送成功的消息
+     *
+     * @param mqType    MQ 类型
+     * @param startTime 回放起始时间（包含）
+     * @param endTime   回放结束时间（包含）
+     * @return 本次重置为待派发状态的消息条数
+     */
+    @Override
+    @Transactional(rollbackFor = Exception.class, propagation = Propagation.MANDATORY)
+    public long replay(MqType mqType, Date startTime, Date endTime) {
+        return this.replay(new MessageReplayRequest()
+                .setMqType(mqType)
+                .setStartTime(startTime)
+                .setEndTime(endTime));
+    }
+
+    /**
+     * 按过滤条件分批回放指定时间段内已发送成功的消息
+     *
+     * <p>该方法必须在调用方已有事务内执行：先按复合游标分批重置主表消息，
+     * 再按需分批将历史表已发送成功消息回迁到主表；回放保留各消息原有的发送成功时间
+     * （{@code update_time}）及投递顺序值，使后台派发线程按原发送时序投递。
+     * 当总回放条数大于 0 时，注册事务提交后钩子唤醒本地后台派发线程</p>
+     *
+     * <p>注意：在 MySQL InnoDB 默认 {@code REPEATABLE READ} 隔离级别下，若回放与定时归档并发执行，
+     * 阶段一固定 MVCC 快照后阶段二可能错过归档任务随后提交到历史表的记录；并发窗口下建议使用
+     * {@code READ COMMITTED} 或避开归档时段</p>
+     *
+     * @param request 回放请求参数
+     * @return 本次重置为待派发状态的消息条数
+     */
+    @Override
+    @Transactional(rollbackFor = Exception.class, propagation = Propagation.MANDATORY)
+    public long replay(MessageReplayRequest request) {
+        if (request == null) {
+            throw new IllegalArgumentException("replay request must not be null");
+        }
+        this.validateMqType(request.getMqType());
+        Date startTime = request.getStartTime();
+        Date endTime = request.getEndTime();
+        if (startTime == null || endTime == null) {
+            throw new IllegalArgumentException("startTime and endTime must not be null");
+        }
+        if (startTime.after(endTime)) {
+            throw new IllegalArgumentException("startTime must not be after endTime");
+        }
+        Date replayStartedAt = new Date();
+        if (startTime.after(replayStartedAt)) {
+            return 0L;
+        }
+        Date effectiveEndTime = endTime.after(replayStartedAt) ? replayStartedAt : endTime;
+        MessageReplayRequest normalizedRequest = new MessageReplayRequest()
+                .setMqType(request.getMqType())
+                .setStartTime(startTime)
+                .setEndTime(effectiveEndTime)
+                .setDestination(this.normalizeOptionalFilter(request.getDestination()))
+                .setRoute(request.getMqType() == MqType.KAFKA
+                        ? request.getRoute() : this.normalizeOptionalFilter(request.getRoute()))
+                .setProducerCode(this.normalizeOptionalFilter(request.getProducerCode()))
+                .setIncludeHistory(request.isIncludeHistory());
+        long activeReplayed = this.replayActiveMessages(normalizedRequest, replayStartedAt);
+        long historyReplayed = normalizedRequest.isIncludeHistory()
+                ? this.replayHistoryMessages(normalizedRequest, replayStartedAt)
+                : 0L;
+        long totalReplayed = activeReplayed + historyReplayed;
+        if (totalReplayed > 0L) {
+            this.notifyDispatchAfterCommit();
+        }
+        return totalReplayed;
     }
 
     /**
@@ -337,6 +419,169 @@ public class MessagePublishService implements TransactionalMessageSender {
     }
 
     /**
+     * 按复合游标分批重置主表中的已发送成功消息
+     *
+     * @param normalizedRequest    规范化后的回放请求参数
+     * @param fallbackDispatchTime 缺失原更新时间时的兜底派发时间
+     * @return 主表本次重置成功的消息条数
+     */
+    private long replayActiveMessages(MessageReplayRequest normalizedRequest, Date fallbackDispatchTime) {
+        long totalReplayed = 0L;
+        Date afterUpdateTime = null;
+        String afterId = null;
+        while (true) {
+            List<TransactionalMessageRecord> candidates = this.transactionalMessageRepository.findReplayCandidates(
+                    normalizedRequest, afterUpdateTime, afterId, REPLAY_BATCH_SIZE);
+            if (candidates == null || candidates.isEmpty()) {
+                break;
+            }
+            List<TransactionalMessageRecord> validCandidates = new ArrayList<>(candidates.size());
+            for (TransactionalMessageRecord candidate : candidates) {
+                if (this.matchesReplayCandidate(normalizedRequest, candidate)) {
+                    validCandidates.add(candidate);
+                }
+            }
+            if (!validCandidates.isEmpty()) {
+                List<String> candidateIds = new ArrayList<>(validCandidates.size());
+                for (TransactionalMessageRecord candidate : validCandidates) {
+                    candidateIds.add(candidate.getId());
+                }
+                int replayed = this.transactionalMessageRepository.resetMessagesForReplay(candidateIds,
+                        fallbackDispatchTime);
+                if (replayed > 0) {
+                    totalReplayed += replayed;
+                }
+            }
+            if (candidates.size() < REPLAY_BATCH_SIZE) {
+                break;
+            }
+            TransactionalMessageRecord lastCandidate = candidates.get(candidates.size() - 1);
+            if (lastCandidate == null || lastCandidate.getId() == null || lastCandidate.getUpdateTime() == null) {
+                break;
+            }
+            if (lastCandidate.getUpdateTime().equals(afterUpdateTime) && lastCandidate.getId().equals(afterId)) {
+                break;
+            }
+            afterUpdateTime = lastCandidate.getUpdateTime();
+            afterId = lastCandidate.getId();
+        }
+        return totalReplayed;
+    }
+
+    /**
+     * 按复合游标分批将历史表中的已发送成功消息回迁到主表
+     *
+     * @param normalizedRequest    规范化后的回放请求参数
+     * @param fallbackDispatchTime 原更新时间为空时的兜底派发时间
+     * @return 历史表本次回迁成功的消息条数
+     */
+    private long replayHistoryMessages(MessageReplayRequest normalizedRequest, Date fallbackDispatchTime) {
+        long totalReplayed = 0L;
+        Date afterUpdateTime = null;
+        String afterId = null;
+        while (true) {
+            List<TransactionalMessageRecord> candidates = this.transactionalMessageRepository
+                    .findHistoryReplayCandidates(normalizedRequest, afterUpdateTime, afterId,
+                            HISTORY_REPLAY_BATCH_SIZE);
+            if (candidates == null || candidates.isEmpty()) {
+                break;
+            }
+            List<TransactionalMessageRecord> validCandidates = new ArrayList<>(candidates.size());
+            for (TransactionalMessageRecord candidate : candidates) {
+                if (this.matchesReplayCandidate(normalizedRequest, candidate)) {
+                    validCandidates.add(candidate);
+                }
+            }
+            if (!validCandidates.isEmpty()) {
+                totalReplayed += this.restoreHistoryBatch(validCandidates, fallbackDispatchTime);
+            }
+            if (candidates.size() < HISTORY_REPLAY_BATCH_SIZE) {
+                break;
+            }
+            TransactionalMessageRecord lastCandidate = candidates.get(candidates.size() - 1);
+            if (lastCandidate == null || lastCandidate.getId() == null || lastCandidate.getUpdateTime() == null) {
+                break;
+            }
+            if (lastCandidate.getUpdateTime().equals(afterUpdateTime) && lastCandidate.getId().equals(afterId)) {
+                break;
+            }
+            afterUpdateTime = lastCandidate.getUpdateTime();
+            afterId = lastCandidate.getId();
+        }
+        return totalReplayed;
+    }
+
+    /**
+     * 校验候选身份、Kafka topic 和原始键，避免数据库排序规则匹配到额外的候选。
+     *
+     * @param request   回放请求
+     * @param candidate 回放候选消息
+     * @return 是否可以回放该候选消息
+     */
+    private boolean matchesReplayCandidate(MessageReplayRequest request, TransactionalMessageRecord candidate) {
+        if (candidate == null || candidate.getId() == null || candidate.getId().trim().isEmpty()) {
+            return false;
+        }
+        if (request.getMqType() != MqType.KAFKA) {
+            return true;
+        }
+        return (request.getDestination() == null
+                || request.getDestination().equals(this.normalizeOptionalFilter(candidate.getDestination())))
+                && (request.getRoute() == null || request.getRoute().equals(candidate.getRoute()));
+    }
+
+    /**
+     * 优先整批回迁历史消息，遇到并发部分抢占或唯一键冲突时回退到逐条处理
+     *
+     * @param candidates           本批待回迁的历史消息候选记录
+     * @param fallbackDispatchTime 原更新时间为空时的兜底派发时间
+     * @return 实际回迁成功的消息条数
+     */
+    private long restoreHistoryBatch(List<TransactionalMessageRecord> candidates, Date fallbackDispatchTime) {
+        try {
+            return this.transactionalMessageRepository.restoreHistoryMessagesForReplayBatch(candidates,
+                    fallbackDispatchTime);
+        } catch (HistoryReplayBatchFallbackException ex) {
+            log.warn("Fallback to single-record history replay due to partial concurrent claim, batchSize={}",
+                    candidates.size(), ex);
+            return this.restoreHistorySingleBySingle(candidates, fallbackDispatchTime);
+        } catch (DataIntegrityViolationException ex) {
+            if (!DuplicateKeyDetector.isDuplicate(ex)) {
+                throw ex;
+            }
+            log.warn("Fallback to single-record history replay due to duplicate key in batch, batchSize={}",
+                    candidates.size(), ex);
+            return this.restoreHistorySingleBySingle(candidates, fallbackDispatchTime);
+        }
+    }
+
+    /**
+     * 按主键升序逐条回迁历史消息，跳过唯一键冲突记录并透传非唯一键异常
+     *
+     * @param candidates           本批待回迁的历史消息候选记录
+     * @param fallbackDispatchTime 原更新时间为空时的兜底派发时间
+     * @return 逐条回迁成功的消息条数
+     */
+    private long restoreHistorySingleBySingle(List<TransactionalMessageRecord> candidates, Date fallbackDispatchTime) {
+        List<TransactionalMessageRecord> orderedCandidates = new ArrayList<>(candidates);
+        orderedCandidates.sort(Comparator.comparing(TransactionalMessageRecord::getId));
+        long replayed = 0L;
+        for (TransactionalMessageRecord candidate : orderedCandidates) {
+            try {
+                replayed += this.transactionalMessageRepository.restoreHistoryMessageForReplay(candidate,
+                        fallbackDispatchTime);
+            } catch (DataIntegrityViolationException ex) {
+                if (!DuplicateKeyDetector.isDuplicate(ex)) {
+                    throw ex;
+                }
+                log.warn("Skip duplicate history message during single replay, id={}, originalMessageId={}, retryCount={}",
+                        candidate.getId(), candidate.getOriginalMessageId(), candidate.getRetryCount(), ex);
+            }
+        }
+        return replayed;
+    }
+
+    /**
      * 保存消费重试记录，并将唯一键冲突视为记录已存在。
      *
      * <p>仓储实现应让唯一键异常跨越独立事务边界后再由本方法捕获，避免部分数据库在语句失败后
@@ -350,7 +595,7 @@ public class MessagePublishService implements TransactionalMessageSender {
             this.transactionalMessageRepository.saveConsumeRetry(record);
             return true;
         } catch (DataIntegrityViolationException ex) {
-            if (this.isDuplicateKey(ex)) {
+            if (DuplicateKeyDetector.isDuplicate(ex)) {
                 return false;
             }
             throw ex;
@@ -366,7 +611,7 @@ public class MessagePublishService implements TransactionalMessageSender {
         try {
             this.transactionalMessageRepository.saveDeadConsumeRetry(record);
         } catch (DataIntegrityViolationException ex) {
-            if (!this.isDuplicateKey(ex)) {
+            if (!DuplicateKeyDetector.isDuplicate(ex)) {
                 throw ex;
             }
             // ACK 或 offset 提交失败可能导致原消息再次到达，历史表唯一键可证明死信已经归档
@@ -374,26 +619,17 @@ public class MessagePublishService implements TransactionalMessageSender {
     }
 
     /**
-     * 识别唯一键冲突，兼容驱动将唯一键异常转换为通用数据完整性异常的情况。
+     * 规范化可选文本过滤条件，空白文本按未指定处理
      *
-     * @param exception 数据完整性异常
-     * @return 是否为 Spring 重复键异常或 JDBC SQLState 23505
+     * @param value 原始过滤文本
+     * @return 去首尾空白后的文本；为空或空白时返回 {@code null}
      */
-    private boolean isDuplicateKey(DataIntegrityViolationException exception) {
-        if (exception instanceof DuplicateKeyException) {
-            return true;
+    private String normalizeOptionalFilter(String value) {
+        if (value == null) {
+            return null;
         }
-        for (Throwable cause = exception.getCause(); cause != null; cause = cause.getCause()) {
-            if (cause instanceof SQLException) {
-                for (SQLException sqlException = (SQLException) cause; sqlException != null;
-                     sqlException = sqlException.getNextException()) {
-                    if (UNIQUE_VIOLATION_SQL_STATE.equals(sqlException.getSQLState())) {
-                        return true;
-                    }
-                }
-            }
-        }
-        return false;
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     /**

@@ -86,6 +86,8 @@ public class TransactionalMqFlywayInitializer implements InitializingBean {
                 return "classpath:transactionalmq/db/migration/dm";
             case POSTGRE_SQL:
                 return "classpath:transactionalmq/db/migration/postgresql";
+            case GAUSSDB:
+                return "classpath:transactionalmq/db/migration/gaussdb";
             case SQL_SERVER:
                 return "classpath:transactionalmq/db/migration/sqlserver";
             default:

@@ -28,7 +28,7 @@ MQ；消费侧在执行业务逻辑前记录消费记录，通过数据库唯一
 ### 存储支持
 
 - 当前仓储实现为 `ez-mybatis`
-- 建表 SQL 提供 `MySQL`、`Oracle`、`DM`、`PostgreSQL`、`SQL Server`
+- 建表 SQL 提供 `MySQL`、`Oracle`、`DM`、`PostgreSQL`、`GaussDB`、`SQL Server`
 
 ### 运行特性
 
@@ -63,12 +63,12 @@ RabbitMQ 场景：
 <dependency>
     <groupId>org.rdlinux</groupId>
     <artifactId>spring-transactional-mq-spring-boot-starter</artifactId>
-    <version>0.0.8</version>
+    <version>0.0.9</version>
 </dependency>
 <dependency>
 <groupId>org.rdlinux</groupId>
 <artifactId>spring-transactional-mq-rabbitmq</artifactId>
-<version>0.0.8</version>
+<version>0.0.9</version>
 </dependency>
 ```
 
@@ -79,12 +79,12 @@ Kafka 场景：
 <dependency>
     <groupId>org.rdlinux</groupId>
     <artifactId>spring-transactional-mq-spring-boot-starter</artifactId>
-    <version>0.0.8</version>
+    <version>0.0.9</version>
 </dependency>
 <dependency>
 <groupId>org.rdlinux</groupId>
 <artifactId>spring-transactional-mq-kafka</artifactId>
-<version>0.0.8</version>
+<version>0.0.9</version>
 </dependency>
 ```
 
@@ -110,12 +110,15 @@ Boot 默认的 `classpath:db/migration`：
 | Oracle     | `classpath:transactionalmq/db/migration/oracle`     |
 | DM         | `classpath:transactionalmq/db/migration/dm`         |
 | PostgreSQL | `classpath:transactionalmq/db/migration/postgresql` |
+| GaussDB    | `classpath:transactionalmq/db/migration/gaussdb`    |
 | SQL Server | `classpath:transactionalmq/db/migration/sqlserver`  |
 
 每个目录使用相同的不可变版本序列：
 
 - `V1__init.sql`：事务消息表初始结构。
 - `V2__consume_retry.sql`：消费重试字段、数据回填及唯一键。
+- `V3__message_history_replay_index.sql`：`TXN_MESSAGE_HISTORY` 历史表回放时间索引 `(message_status, update_time, id)`。
+- `V4__message_send_order.sql`：主表与历史表增加成功投递顺序值 `send_order`，存量记录默认填入 `0`；相关时间列调整为毫秒精度，并重建包含 `send_order` 的派发索引。
 
 starter 使用 `ez-mybatis` 识别当前数据库类型，并自动选择表中的唯一一个 location；业务工程无需额外配置
 `spring.flyway.locations`。自动初始化默认关闭，启用 Oracle 示例：
@@ -125,9 +128,9 @@ transactionalmq:
   auto-init-schema: true
 ```
 
-事务消息使用独立历史表 `txn_mq_flyway_schema_history`，可通过 `schema-history-table` 修改。空库会按 V1、V2
-顺序创建到最新结构。已有非空数据库且尚未有该历史表时，必须显式声明基线版本：未创建事务消息表配置
-`schema-baseline-version: "0"`，未包含消费重试字段配置 `"1"`，已包含该字段配置 `"2"`。baseline 仅在配置该项时启用。
+事务消息使用独立历史表 `txn_mq_flyway_schema_history`，可通过 `schema-history-table` 修改。空库会按 V1 至 V4
+顺序创建到最新结构。非空数据库使用独立迁移历史表前，需将 `schema-baseline-version` 设为已应用的最高版本。事务消息表尚未创建时使用 `"0"`。
+关闭自动初始化的应用需在升级前手动执行尚未应用的脚本，包括 V4。V4 将主表和历史表的回放、派发时间列统一到毫秒精度，已有亚毫秒数据会按数据库规则舍入，并重建相关索引。大表执行时可能锁表或重建数据，建议安排维护窗口。
 
 核心表如下：
 
@@ -147,8 +150,8 @@ transactionalmq:
 transactionalmq:
   enabled: true
   auto-init-schema: false
-  # 存量库按实际结构选择 0、1 或 2；空库无需配置
-  # schema-baseline-version: "2"
+  # 存量库按实际结构选择 0 至 4；空库无需配置
+  # schema-baseline-version: "3"
   # schema-history-table: txn_mq_flyway_schema_history
   dispatch-batch-size: 100
   # 派发线程最大空闲等待时间及跨实例状态重查间隔
@@ -223,6 +226,7 @@ spring:
 - 多数据库场景下，starter 仅使用当前数据源对应的一个 migration location，不会同时加载不同方言的目录。
 - 当前 Spring Boot 2.7 管理的 Flyway 8.5.13 核心包不包含达梦适配器；使用 DM 时需要在应用中额外提供与该 Flyway 版本兼容的达梦
   Flyway 扩展及 JDBC 驱动。
+- starter 已内置 `org.rdlinux:flyway-gaussdb` 适配器（基于 Flyway 8.5.13 SPI），配合 `ez-mybatis 1.1.3.RS` 的 `DbType.GAUSSDB` 与华为商用 GaussDB 驱动（`jdbc:gaussdb:` / `com.huawei.gaussdb.jdbc.Driver`）可直接支持集中式（主备版）GaussDB 自动迁移（分布式 GaussDB 暂不支持）。若非 GaussDB 业务工程自行将 `flyway-core` 升级到 9/10+，请按需在 Maven 依赖中排除 `org.rdlinux:flyway-gaussdb`。
 - 已发布的迁移脚本不可修改；后续结构变更必须新增更高版本的脚本。
 
 ## 发送消息
@@ -300,6 +304,38 @@ String childMessageId = messagePublishService.sendWithParentAfter(
 
 `dispatch-idle-sleep-millis` 默认是 30000
 毫秒，表示派发线程一次空闲等待的最大时长和跨实例状态重查间隔。线程已查到下一条消息的计划时间时，会按剩余延迟等待，但最多等待该配置时长；没有未来消息时，也会在该间隔后重新查询。本实例提交新消息后会立即唤醒本实例的派发线程。该配置不是端到端投递时延保证。
+
+### 消息回放
+
+当 MQ 服务异常宕机或队列故障导致已投递的消息丢失时，可通过 `TransactionalMessageSender`（默认实现为 `MessagePublishService`）在事务内按时间段回放已发送消息：
+
+```java
+// 需在事务上下文中调用（Propagation.MANDATORY）；默认同时回放主表和历史表中的 SUCCESS 消息
+long count = messagePublishService.replay(MqType.RABBITMQ, startTime, endTime);
+
+// 按 destination / route / producerCode 进一步缩小回放范围，并可按需关闭历史表回放
+MessageReplayRequest request = new MessageReplayRequest()
+        .setMqType(MqType.KAFKA)
+        .setStartTime(startTime)
+        .setEndTime(endTime)
+        .setDestination("order.created.topic")
+        .setRoute("order-1001")
+        .setProducerCode("order-service")
+        .setIncludeHistory(true);
+long filteredCount = messagePublishService.replay(request);
+```
+
+说明：
+
+- **事务约束（`Propagation.MANDATORY`）**：调用方必须先开启事务，无事务直接调用将抛出 `IllegalTransactionStateException`；主表重置与历史表回迁跟随外层事务原子提交或回滚，仅当事务成功提交且累计回放条数大于 0 时通过 `afterCommit` 钩子唤醒本地后台派发线程
+- **设计目的与幂等语义**：消息回放用于补发因 MQ 故障丢失的消息，不会破坏消费端幂等语义。回放保留原消息的 `id` 和 `originalMessageId`，已成功消费过的消费者仍会被消费记录表拦截，只有漏消费的消息才会执行业务消费逻辑
+- **回放范围**：按 `update_time` 闭区间匹配指定 `MqType` 下状态为 `SUCCESS` 的消息（包含该时间段内派发的延迟消息与消费退避重试消息）；默认 `includeHistory = true` 时会在主表回放完成后继续扫描 `TXN_MESSAGE_HISTORY` 历史表中的 `SUCCESS` 记录（严格排除消费停止重试的 `DEAD` 死信记录），可通过 `MessageReplayRequest#setIncludeHistory(false)` 仅扫描主表
+- **执行机制**：先主表、再历史表按 `(update_time, id)` 分批查询。主表每批最多 500 个 ID，通过 `id IN (...)` 且状态为 `SUCCESS` 时重置为 `INIT`、刷新 `update_time` 并清空派发锁字段。历史表每批最多 200 个 ID，通过 `id IN (...)` 且状态为 `SUCCESS` 时在 `NESTED` 保存点内删除历史并写入主表；部分删除或唯一键冲突时回滚该批，再逐条回迁。历史查询会跳过主表已有相同主键或 `(original_message_id, retry_count)` 的记录。返回值为实际重置和回迁的总条数。
+- **并发回放**：候选查询和 ID 更新之间若消息已被另一轮回放重新派发，当前操作可能再次回放该 ID。消费端幂等记录用于拦截重复消费。
+- **投递顺序**：派发线程在 MQ 适配器返回成功时记录发送时间及 `send_order`。主表重置和历史表回迁将这次发送时间保留为 `next_dispatch_time`，派发线程按 `next_dispatch_time ASC, send_order ASC, id ASC` 排序。同一数据库时间戳内，V4 升级后发送的消息按同一派发实例内的投递顺序回放，升级前的记录相互之间按主键排序。多实例派发、发送失败重试和跨分区消费仍可能重排。
+- **Kafka 路由过滤**：`route` 匹配存储的原始 Kafka 消息键，包括空格，传入 `null` 时省略该条件。topic 和消息键均区分大小写。
+- **参数约束**：`mqType` 必须已配置对应生产者适配器，`startTime` 和 `endTime` 不能为空且 `startTime <= endTime`；若 `endTime` 晚于回放开始时间，框架会自动将其截断至回放开始时刻，避免刚重发成功的消息再次落入本次扫描窗口
+- **并发归档与隔离级别提示**：在 MySQL InnoDB 默认 `REPEATABLE READ` 隔离级别下，若回放与定时归档并发执行，阶段一固定快照后可能错过归档任务随后提交到历史表的记录；建议在存在并发归档窗口的回放场景使用 `READ COMMITTED` 或避开定时归档窗口执行
 
 ### destination / route 约定
 
@@ -382,7 +418,7 @@ public class UserCreatedConsumer implements TransactionalMessageConsumer<String>
 - `getSupportMqType()` 用于声明该消费者属于哪个 MQ
 - `beforeTransaction(...)` 在消费幂等记录和业务事务开启前执行，适合放置明确需要事务外语义的预处理逻辑
 - 进入消费事务后，框架会先记录消费记录，重复消息会被幂等逻辑拦截
-- `beforeTransaction(...)` 位于幂等判断之前，不能保证消费只触发一次；重复投递、重试或消费记录清理后再次投递时都可能再次执行，逻辑应具备幂等或可重复执行能力
+- `beforeTransaction(...)` 位于幂等判断之前，不能保证消费只触发一次；重复投递、重试或消息回放后再次投递时都可能再次执行，逻辑应具备幂等或可重复执行能力
 - 消费逻辑运行在事务中，可通过 `ConsumeHandleContext` 控制提交或回滚
 - 消费者抛出异常时，默认使用 `ConsumeRetryPolicy.nativeNack()` 通过 MQ 原生机制重试
 
@@ -466,7 +502,7 @@ String childId = messagePublishService.sendWithParent(MqType.RABBITMQ, childMess
 不变。消费记录以 `originalMessageId` 作为主键，所以一次原始消息的所有重试仍共享同一个幂等边界。不同业务系统使用各自独立的消费记录表，
 `consumerCode` 只用于审计，不参与幂等键。
 
-需要注意的是，框架消费记录表仍是这套语义的前提。消费记录被清理后，如果非常旧的重复消息再次到达，框架将无法再通过在线消费记录识别它；业务侧若对这种场景敏感，仍应基于业务唯一键做最终保护。
+消费侧在首次消费时会在 `NESTED` 保存点内同步双写 `TXN_CONSUMED_MESSAGE`（在线主表）与 `TXN_CONSUMED_MESSAGE_HISTORY`（历史表）；后台清理任务仅清理在线主表中的过期记录，不会删除历史表。当旧消息再次投递或被回放时，双写任一表触发主键或唯一键冲突都会回滚保存点，并由框架同时核验主表和历史表以拦截重复消费。需要注意的是，这套语义仍以 `TXN_CONSUMED_MESSAGE_HISTORY` 未被外部人工清理且消费者 `consumerCode` 保持稳定为前提；业务侧若对极端场景敏感，仍建议基于业务唯一键做最终保护。
 
 ## 业务接入建议
 
@@ -503,5 +539,5 @@ mvn -pl spring-transactional-mq-demo -am \
 
 - 当前仓储实现仅提供 `ez-mybatis`
 - 生产到 MQ 的链路不是 exactly-once，MQ 发送成功但数据库状态更新失败时，后续仍可能发生重复投递
-- 消费侧通过消费记录表拦截重复消息，但消费记录被清理后无法继续拦截非常旧的重复消息
+- 消费侧通过 `TXN_CONSUMED_MESSAGE` 与 `TXN_CONSUMED_MESSAGE_HISTORY` 双写实现重复消息拦截，框架清理任务仅清理在线主表；但若外部人工删除了历史表记录，框架将无法继续拦截对应旧消息
 - README 主要面向业务接入，不覆盖完整源码设计细节

@@ -6,7 +6,7 @@
     <parent>
         <groupId>org.rdlinux</groupId>
         <artifactId>spring-transactional-mq-parent</artifactId>
-        <version>0.0.8</version>
+        <version>0.0.9</version>
     </parent>
 
     <artifactId>spring-transactional-mq-spring-boot-starter</artifactId>
@@ -43,6 +43,10 @@
         <dependency>
             <groupId>org.flywaydb</groupId>
             <artifactId>flyway-core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.rdlinux</groupId>
+            <artifactId>flyway-gaussdb</artifactId>
         </dependency>
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>

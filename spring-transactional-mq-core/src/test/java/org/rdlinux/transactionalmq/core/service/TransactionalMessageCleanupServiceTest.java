@@ -79,5 +79,35 @@ public class TransactionalMessageCleanupServiceTest {
             this.archivedRecords.add(record);
             return 1;
         }
+
+        @Override
+        public List<TransactionalMessageRecord> findReplayCandidates(
+                org.rdlinux.transactionalmq.api.model.MessageReplayRequest request, Date afterUpdateTime,
+                String afterId, int limit) {
+            return Collections.emptyList();
+        }
+
+        @Override
+        public int resetMessagesForReplay(List<String> ids, Date nextDispatchTime) {
+            return 0;
+        }
+
+        @Override
+        public List<TransactionalMessageRecord> findHistoryReplayCandidates(
+                org.rdlinux.transactionalmq.api.model.MessageReplayRequest request, Date afterUpdateTime,
+                String afterId, int limit) {
+            return Collections.emptyList();
+        }
+
+        @Override
+        public int restoreHistoryMessagesForReplayBatch(List<TransactionalMessageRecord> records,
+                                                        Date nextDispatchTime) {
+            return 0;
+        }
+
+        @Override
+        public int restoreHistoryMessageForReplay(TransactionalMessageRecord record, Date nextDispatchTime) {
+            return 0;
+        }
     }
 }

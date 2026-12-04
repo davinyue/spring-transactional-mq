@@ -5,13 +5,16 @@ import org.junit.Test;
 import org.rdlinux.transactionalmq.api.consumer.ConsumeHandleContext;
 import org.rdlinux.transactionalmq.api.consumer.TransactionalMessageConsumer;
 import org.rdlinux.transactionalmq.api.model.ConsumeContext;
+import org.rdlinux.transactionalmq.api.model.MessageReplayRequest;
 import org.rdlinux.transactionalmq.api.model.TransactionalMessage;
 import org.rdlinux.transactionalmq.api.producer.TransactionalMessageSender;
 import org.rdlinux.transactionalmq.api.serialize.MessagePayloadSerializer;
 import org.rdlinux.transactionalmq.common.enums.MqType;
 
+import java.lang.reflect.Method;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -105,6 +108,16 @@ public class TransactionalMessageApiTest {
                                              ConsumeContext parentContext) {
                 return mqType.name() + "-" + parentContext.getId() + "-child";
             }
+
+            @Override
+            public long replay(MqType mqType, Date startTime, Date endTime) {
+                return mqType == MqType.RABBITMQ && startTime != null && endTime != null ? 2L : 0L;
+            }
+
+            @Override
+            public long replay(MessageReplayRequest request) {
+                return request == null ? 0L : 3L;
+            }
         };
 
         MessagePayloadSerializer serializer = new MessagePayloadSerializer() {
@@ -195,5 +208,55 @@ public class TransactionalMessageApiTest {
                 .executeFinallyCall(failure);
 
         Assert.assertSame(failure, observedException[0]);
+    }
+
+    /**
+     * 验证回放请求参数支持链式设置并对时间字段做防御性拷贝。
+     */
+    @Test
+    public void messageReplayRequestShouldSupportChainedSettersAndDefensiveDateCopy() {
+        Date startTime = new Date(1000L);
+        Date endTime = new Date(2000L);
+
+        MessageReplayRequest defaultRequest = new MessageReplayRequest();
+        Assert.assertTrue(defaultRequest.isIncludeHistory());
+
+        MessageReplayRequest request = new MessageReplayRequest()
+                .setMqType(MqType.KAFKA)
+                .setStartTime(startTime)
+                .setEndTime(endTime)
+                .setDestination("order.topic")
+                .setRoute("order.key")
+                .setProducerCode("order-producer")
+                .setIncludeHistory(false);
+
+        startTime.setTime(9000L);
+        endTime.setTime(9999L);
+
+        Assert.assertEquals(MqType.KAFKA, request.getMqType());
+        Assert.assertEquals(1000L, request.getStartTime().getTime());
+        Assert.assertEquals(2000L, request.getEndTime().getTime());
+        Assert.assertEquals("order.topic", request.getDestination());
+        Assert.assertEquals("order.key", request.getRoute());
+        Assert.assertEquals("order-producer", request.getProducerCode());
+        Assert.assertFalse(request.isIncludeHistory());
+
+        request.getStartTime().setTime(8888L);
+        Assert.assertEquals(1000L, request.getStartTime().getTime());
+    }
+
+    /**
+     * 验证发送器接口上的回放方法必须为非 default 抽象方法。
+     *
+     * @throws Exception 反射读取接口方法失败
+     */
+    @Test
+    public void replayMethodsShouldNotBeDefault() throws Exception {
+        Method simpleReplay = TransactionalMessageSender.class.getMethod("replay",
+                MqType.class, Date.class, Date.class);
+        Method filteredReplay = TransactionalMessageSender.class.getMethod("replay", MessageReplayRequest.class);
+
+        Assert.assertFalse(simpleReplay.isDefault());
+        Assert.assertFalse(filteredReplay.isDefault());
     }
 }

@@ -1,10 +1,12 @@
 package org.rdlinux.transactionalmq.api.producer;
 
 import org.rdlinux.transactionalmq.api.model.ConsumeContext;
+import org.rdlinux.transactionalmq.api.model.MessageReplayRequest;
 import org.rdlinux.transactionalmq.api.model.TransactionalMessage;
 import org.rdlinux.transactionalmq.common.enums.MqType;
 
 import java.time.Duration;
+import java.util.Date;
 
 /**
  * 事务消息发送器
@@ -71,4 +73,34 @@ public interface TransactionalMessageSender {
                                            ConsumeContext parentContext, Duration delay) {
         throw new UnsupportedOperationException("delayed message sending is not supported");
     }
+
+    /**
+     * 回放指定时间段内已发送的事务消息
+     *
+     * <p>调用方必须先开启事务（{@code Propagation.MANDATORY}，无事务调用将抛出异常）。默认同时覆盖
+     * 主表 {@code TXN_MESSAGE} 与历史表 {@code TXN_MESSAGE_HISTORY} 中状态为 {@code SUCCESS} 的消息
+     * （严格排除 {@code DEAD} 死信），重置为待派发状态或回迁主表后随外层事务提交，并在事务提交后
+     * 唤醒后台异步派发线程，同时保留原消息标识以维持消费端幂等</p>
+     *
+     * @param mqType    MQ 类型
+     * @param startTime 回放起始时间（包含）
+     * @param endTime   回放结束时间（包含）
+     * @return 本次重置为待派发状态的消息条数
+     */
+    long replay(MqType mqType, Date startTime, Date endTime);
+
+    /**
+     * 按过滤条件回放指定时间段内已发送的事务消息
+     *
+     * <p>调用方必须先开启事务（{@code Propagation.MANDATORY}，无事务调用将抛出异常）。默认同时覆盖
+     * 主表 {@code TXN_MESSAGE} 与历史表 {@code TXN_MESSAGE_HISTORY} 中状态为 {@code SUCCESS} 的消息
+     * （严格排除 {@code DEAD} 死信），并在指定 MQ 类型和时间范围基础上支持按 {@code destination}、
+     * {@code route}、{@code producerCode} 缩小回放范围；若需跳过历史表仅回放主表，可调用
+     * {@link MessageReplayRequest#setIncludeHistory(boolean) setIncludeHistory(false)}。状态重置与历史
+     * 回迁随外层事务统一提交，并在事务提交后唤醒后台派发线程</p>
+     *
+     * @param request 回放请求参数
+     * @return 本次重置为待派发状态的消息条数
+     */
+    long replay(MessageReplayRequest request);
 }

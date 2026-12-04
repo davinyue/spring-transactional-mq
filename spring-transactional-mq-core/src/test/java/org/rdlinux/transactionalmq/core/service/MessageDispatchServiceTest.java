@@ -2,6 +2,7 @@ package org.rdlinux.transactionalmq.core.service;
 
 import org.junit.Assert;
 import org.junit.Test;
+import org.rdlinux.transactionalmq.api.model.MessageReplayRequest;
 import org.rdlinux.transactionalmq.common.enums.MqType;
 import org.rdlinux.transactionalmq.common.enums.SendStatus;
 import org.rdlinux.transactionalmq.core.model.DispatchMessage;
@@ -65,22 +66,57 @@ public class MessageDispatchServiceTest {
         Assert.assertEquals(2, dispatched);
         Assert.assertEquals(1, repository.findCalls);
         Assert.assertEquals(10, repository.claimLimit);
-        Assert.assertEquals(Arrays.asList("msg-1", "msg-2", "msg-3"), repository.claimedIds);
+        Assert.assertEquals(Arrays.asList("msg-3", "msg-1", "msg-2"), repository.claimedIds);
         Assert.assertEquals(2, adapter.sentMessages.size());
-        Assert.assertEquals("msg-2", adapter.sentMessages.get(0).getId());
-        Assert.assertEquals("msg-3", adapter.sentMessages.get(1).getId());
-        Assert.assertEquals("demo.exchange", adapter.sentMessages.get(0).getDestination());
-        Assert.assertEquals("demo.route", adapter.sentMessages.get(0).getRoute());
-        Assert.assertEquals("order-1", adapter.sentMessages.get(0).getShardingKey());
-        Assert.assertEquals("payload-value", adapter.sentMessages.get(0).getPayloadText());
+        Assert.assertEquals("msg-3", adapter.sentMessages.get(0).getId());
+        Assert.assertEquals("msg-2", adapter.sentMessages.get(1).getId());
+        Assert.assertEquals("demo.exchange", adapter.sentMessages.get(1).getDestination());
+        Assert.assertEquals("demo.route", adapter.sentMessages.get(1).getRoute());
+        Assert.assertEquals("order-1", adapter.sentMessages.get(1).getShardingKey());
+        Assert.assertEquals("payload-value", adapter.sentMessages.get(1).getPayloadText());
         Assert.assertEquals(2, logRepository.savedLogs.size());
-        Assert.assertEquals("msg-2", logRepository.savedLogs.get(0).getId());
-        Assert.assertEquals(SendStatus.SUCCESS, logRepository.savedLogs.get(0).getSendStatus());
-        Assert.assertNotNull(logRepository.savedLogs.get(0).getLastSendTime());
+        Assert.assertEquals("msg-3", logRepository.savedLogs.get(0).getId());
+        Assert.assertEquals(SendStatus.FAILED, logRepository.savedLogs.get(0).getSendStatus());
+        Assert.assertEquals("msg-2", logRepository.savedLogs.get(1).getId());
+        Assert.assertEquals(SendStatus.SUCCESS, logRepository.savedLogs.get(1).getSendStatus());
+        Assert.assertNotNull(logRepository.savedLogs.get(1).getLastSendTime());
         Assert.assertEquals(1, repository.successRecords.size());
         Assert.assertEquals("msg-2", repository.successRecords.get(0).getId());
         Assert.assertEquals(1, repository.failedRecords.size());
         Assert.assertEquals("msg-3", repository.failedRecords.get(0).getId());
+    }
+
+    /**
+     * 验证派发顺序和记录的成功顺序一致，批量状态回写仍按主键升序排列。
+     */
+    @Test
+    public void dispatchPendingMessagesShouldPreserveCandidateOrderAndSortResultBatchesById() {
+        TransactionalMessageRecord r9 = buildRecord("msg-9");
+        TransactionalMessageRecord r5 = buildRecord("msg-5");
+        TransactionalMessageRecord r2 = buildRecord("msg-2");
+        TransactionalMessageRecord r1 = buildRecord("msg-1");
+
+        CapturingTransactionalMessageRepository repository = new CapturingTransactionalMessageRepository(r9, r5, r2, r1);
+        CapturingMqProducerAdapter adapter = new CapturingMqProducerAdapter();
+        adapter.failedIds.add("msg-9");
+        adapter.failedIds.add("msg-2");
+        MessageDispatchService service = new MessageDispatchService(repository,
+                new MqProducerRouter(java.util.Collections.<MqProducerAdapter>singletonList(adapter)));
+
+        int dispatched = service.dispatchPendingMessages(10);
+
+        Assert.assertEquals(4, dispatched);
+        Assert.assertEquals(Arrays.asList("msg-9", "msg-5", "msg-2", "msg-1"), repository.claimedIds);
+        Assert.assertEquals(Arrays.asList("msg-9", "msg-5", "msg-2", "msg-1"),
+                Arrays.asList(adapter.sentMessages.get(0).getId(), adapter.sentMessages.get(1).getId(),
+                        adapter.sentMessages.get(2).getId(), adapter.sentMessages.get(3).getId()));
+        Assert.assertEquals(Arrays.asList("msg-1", "msg-5"),
+                Arrays.asList(repository.successRecords.get(0).getId(), repository.successRecords.get(1).getId()));
+        Assert.assertNotNull(r5.getUpdateTime());
+        Assert.assertNotNull(r1.getUpdateTime());
+        Assert.assertTrue(r5.getSendOrder().compareTo(r1.getSendOrder()) < 0);
+        Assert.assertEquals(Arrays.asList("msg-2", "msg-9"),
+                Arrays.asList(repository.failedRecords.get(0).getId(), repository.failedRecords.get(1).getId()));
     }
 
     @Test
@@ -202,12 +238,42 @@ public class MessageDispatchServiceTest {
         public int archiveSuccessMessage(TransactionalMessageRecord record, Date cleanupBefore) {
             return 0;
         }
+
+        @Override
+        public List<TransactionalMessageRecord> findReplayCandidates(MessageReplayRequest request,
+                                                                     Date afterUpdateTime, String afterId, int limit) {
+            return java.util.Collections.emptyList();
+        }
+
+        @Override
+        public int resetMessagesForReplay(List<String> ids, Date nextDispatchTime) {
+            return 0;
+        }
+
+        @Override
+        public List<TransactionalMessageRecord> findHistoryReplayCandidates(MessageReplayRequest request,
+                                                                            Date afterUpdateTime, String afterId,
+                                                                            int limit) {
+            return java.util.Collections.emptyList();
+        }
+
+        @Override
+        public int restoreHistoryMessagesForReplayBatch(List<TransactionalMessageRecord> records,
+                                                        Date nextDispatchTime) {
+            return 0;
+        }
+
+        @Override
+        public int restoreHistoryMessageForReplay(TransactionalMessageRecord record, Date nextDispatchTime) {
+            return 0;
+        }
     }
 
     private static class CapturingMqProducerAdapter implements MqProducerAdapter {
 
         private final List<DispatchMessage> sentMessages = new ArrayList<DispatchMessage>();
         private String failedId;
+        private final List<String> failedIds = new ArrayList<String>();
 
         @Override
         public MqType supportMqType() {
@@ -217,7 +283,7 @@ public class MessageDispatchServiceTest {
         @Override
         public void send(DispatchMessage message) {
             this.sentMessages.add(message);
-            if (message.getId().equals(this.failedId)) {
+            if (message.getId().equals(this.failedId) || this.failedIds.contains(message.getId())) {
                 throw new RuntimeException("send failed");
             }
         }

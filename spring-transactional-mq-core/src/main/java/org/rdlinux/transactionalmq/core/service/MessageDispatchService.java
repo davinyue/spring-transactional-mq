@@ -3,6 +3,7 @@ package org.rdlinux.transactionalmq.core.service;
 import lombok.extern.slf4j.Slf4j;
 import org.rdlinux.transactionalmq.common.entity.BaseEntity;
 import org.rdlinux.transactionalmq.common.enums.SendStatus;
+import org.rdlinux.transactionalmq.common.id.ObjectIdGenerator;
 import org.rdlinux.transactionalmq.core.model.DispatchMessage;
 import org.rdlinux.transactionalmq.core.model.MessageSendLogRecord;
 import org.rdlinux.transactionalmq.core.model.TransactionalMessageRecord;
@@ -15,6 +16,8 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Date;
 import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 事务消息派发服务骨架
@@ -26,6 +29,15 @@ public class MessageDispatchService {
      * 发送描述最大长度
      */
     private static final int MAX_DESCRIPTION_LENGTH = 512;
+    /**
+     * 每个毫秒为同一派发实例预留的顺序值数量
+     */
+    private static final long SEND_ORDER_UNITS_PER_MILLISECOND = 1000L;
+
+    /**
+     * 当前派发实例生成的最近一次投递顺序值
+     */
+    private final AtomicLong lastSendSequence = new AtomicLong();
 
     /**
      * 事务消息仓储
@@ -68,12 +80,15 @@ public class MessageDispatchService {
     /**
      * 领取待派发消息并交给 MQ 适配器
      *
+     * <p>按仓储返回的 {@code next_dispatch_time ASC, send_order ASC, id ASC} 顺序逐条抢占并投递 MQ。
+     * 适配器返回成功时记录发送时间与顺序值，
+     * 在批量回写派发结果前按主键升序排列结果集以避免多行状态更新死锁</p>
+     *
      * @param limit 领取条数
      * @return 本次派发数量
      */
     public int dispatchPendingMessages(int limit) {
         List<TransactionalMessageRecord> candidates = this.transactionalMessageRepository.findDispatchCandidates(limit);
-        candidates.sort(Comparator.comparing(BaseEntity::getId));
         List<TransactionalMessageRecord> successRecords = new ArrayList<>();
         List<TransactionalMessageRecord> failedRecords = new ArrayList<>();
         for (TransactionalMessageRecord candidate : candidates) {
@@ -88,9 +103,18 @@ public class MessageDispatchService {
                 failedRecords.add(record);
                 continue;
             }
+            long sentAt = System.currentTimeMillis();
+            record.setUpdateTime(new Date(sentAt));
+            long sendSequence = this.lastSendSequence.updateAndGet(
+                    previous -> Math.max(previous + 1L, sentAt * SEND_ORDER_UNITS_PER_MILLISECOND));
+            record.setSendOrder(String.format(Locale.ROOT, "%019d-%s", sendSequence, ObjectIdGenerator.generate()));
             this.saveSendLog(record, SendStatus.SUCCESS, "send success");
             successRecords.add(record);
         }
+        Comparator<TransactionalMessageRecord> idComparator = Comparator.comparing(
+                BaseEntity::getId, Comparator.nullsLast(String::compareTo));
+        successRecords.sort(idComparator);
+        failedRecords.sort(idComparator);
         this.transactionalMessageRepository.markDispatchSuccess(successRecords);
         this.transactionalMessageRepository.markDispatchFailed(failedRecords);
         return successRecords.size() + failedRecords.size();

@@ -3,10 +3,12 @@ package org.rdlinux.transactionalmq.starter.config;
 import lombok.Getter;
 import lombok.Setter;
 import org.flywaydb.core.Flyway;
+import org.flywaydb.core.extensibility.Plugin;
 import org.junit.Assert;
 import org.junit.Test;
 import org.rdlinux.ezmybatis.constant.DbType;
 import org.rdlinux.ezmybatis.core.dao.EzDao;
+import org.rdlinux.flyway.gaussdb.GaussDBDatabaseType;
 import org.rdlinux.transactionalmq.api.serialize.MessagePayloadSerializer;
 import org.rdlinux.transactionalmq.core.mq.MqProducerRouter;
 import org.rdlinux.transactionalmq.core.serialize.LuavaJsonMessagePayloadSerializer;
@@ -20,9 +22,11 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.core.io.support.SpringFactoriesLoader;
 import org.springframework.kafka.core.ConsumerFactory;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
 
 import java.lang.reflect.Type;
 import java.util.Objects;
+import java.util.ServiceLoader;
 
 import static org.mockito.Mockito.mock;
 
@@ -98,8 +102,25 @@ public class TransactionalMqAutoConfigurationTest {
                 TransactionalMqFlywayInitializer.resolveScriptLocation(DbType.DM));
         Assert.assertEquals("classpath:transactionalmq/db/migration/postgresql",
                 TransactionalMqFlywayInitializer.resolveScriptLocation(DbType.POSTGRE_SQL));
+        Assert.assertEquals("classpath:transactionalmq/db/migration/gaussdb",
+                TransactionalMqFlywayInitializer.resolveScriptLocation(DbType.GAUSSDB));
         Assert.assertEquals("classpath:transactionalmq/db/migration/sqlserver",
                 TransactionalMqFlywayInitializer.resolveScriptLocation(DbType.SQL_SERVER));
+    }
+
+    /**
+     * 验证 Flyway SPI 可自动发现内置的 GaussDB 数据库适配器。
+     */
+    @Test
+    public void flywaySpiShouldDiscoverGaussDbDatabaseType() {
+        boolean found = false;
+        for (Plugin plugin : ServiceLoader.load(Plugin.class)) {
+            if (plugin instanceof GaussDBDatabaseType) {
+                found = true;
+                break;
+            }
+        }
+        Assert.assertTrue("GaussDBDatabaseType must be registered via Flyway SPI", found);
     }
 
     @Test
@@ -198,6 +219,22 @@ public class TransactionalMqAutoConfigurationTest {
     }
 
     @Test
+    public void should_start_with_multiple_transaction_managers_without_primary() {
+        this.contextRunner
+                .withPropertyValues(TransactionalMqProperties.PREFIX + ".enabled=true")
+                .withBean(EzDao.class, () -> mock(EzDao.class))
+                .withBean(RabbitTemplate.class, () -> mock(RabbitTemplate.class))
+                .withBean("tmOne", PlatformTransactionManager.class, () -> mock(PlatformTransactionManager.class))
+                .withBean("tmTwo", PlatformTransactionManager.class, () -> mock(PlatformTransactionManager.class))
+                .run(context -> {
+                    Assert.assertNull(context.getStartupFailure());
+                    Assert.assertEquals(2, context.getBeansOfType(PlatformTransactionManager.class).size());
+                    Assert.assertTrue(context.containsBean("transactionalMessageRepository"));
+                    Assert.assertTrue(context.containsBean("txnMqTransactionalService"));
+                });
+    }
+
+    @Test
     public void should_be_listed_in_spring_factories_as_auto_configuration() {
         String className = TransactionalMqAutoConfiguration.class.getName();
         String rabbitClassName = TransactionalMqRabbitAutoConfiguration.class.getName();
@@ -210,12 +247,27 @@ public class TransactionalMqAutoConfigurationTest {
                 this.getClass().getClassLoader()).contains(kafkaClassName));
     }
 
+    /**
+     * 用于验证默认序列化器往返转换的 Java Bean。
+     */
     @Setter
     @Getter
     private static final class SamplePayload {
 
+        /**
+         * 样例名称。
+         */
         private String name;
+        /**
+         * 样例数量。
+         */
         private int count;
+
+        /**
+         * 供 Jackson 构造对象并通过 setter 填充属性。
+         */
+        private SamplePayload() {
+        }
 
         private SamplePayload(String name, int count) {
             this.name = name;

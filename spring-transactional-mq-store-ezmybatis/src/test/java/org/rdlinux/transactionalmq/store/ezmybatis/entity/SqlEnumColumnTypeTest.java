@@ -30,6 +30,13 @@ public class SqlEnumColumnTypeTest {
         assertContains(readSql("src/main/resources/transactionalmq/db/migration/postgresql/V1__init.sql"), "consume_status INTEGER NOT NULL");
         assertContains(readSql("src/main/resources/transactionalmq/db/migration/postgresql/V1__init.sql"), "send_status INTEGER NOT NULL");
 
+        String gaussdbV1 = readSql("src/main/resources/transactionalmq/db/migration/gaussdb/V1__init.sql");
+        assertContains(gaussdbV1, "mq_type INTEGER NOT NULL");
+        assertContains(gaussdbV1, "message_status INTEGER NOT NULL");
+        assertContains(gaussdbV1, "consume_status INTEGER NOT NULL");
+        assertContains(gaussdbV1, "send_status INTEGER NOT NULL");
+        Assert.assertFalse(gaussdbV1.toUpperCase().contains("CREATE INDEX IF NOT EXISTS"));
+
         assertContains(readSql("src/main/resources/transactionalmq/db/migration/oracle/V1__init.sql"), "mq_type NUMBER(10) NOT NULL");
         assertContains(readSql("src/main/resources/transactionalmq/db/migration/oracle/V1__init.sql"), "message_status NUMBER(10) NOT NULL");
         assertContains(readSql("src/main/resources/transactionalmq/db/migration/oracle/V1__init.sql"), "consume_status NUMBER(10) NOT NULL");
@@ -47,13 +54,13 @@ public class SqlEnumColumnTypeTest {
     }
 
     /**
-     * 验证五种数据库的 V1 初始化与 V2 消费重试迁移脚本。
+     * 验证六种数据库的 V1 初始化与 V2 消费重试迁移脚本。
      *
      * @throws Exception SQL 文件读取失败
      */
     @Test
     public void allDatabaseMigrationsShouldContainConsumeRetrySchema() throws Exception {
-        String[] databaseDirectories = {"mysql", "oracle", "dm", "postgresql", "sqlserver"};
+        String[] databaseDirectories = {"mysql", "oracle", "dm", "postgresql", "gaussdb", "sqlserver"};
         for (String databaseDirectory : databaseDirectories) {
             String initialSql = readSql("src/main/resources/transactionalmq/db/migration/" + databaseDirectory
                     + "/V1__init.sql").toLowerCase();
@@ -62,6 +69,53 @@ public class SqlEnumColumnTypeTest {
             Assert.assertFalse(initialSql.contains("original_message_id"));
             this.assertConsumeRetrySchema(upgradeSql);
             this.assertHistoryRetryUniqueKey(upgradeSql);
+        }
+    }
+
+    /**
+     * 验证六种数据库的 V3 历史表回放索引迁移脚本。
+     *
+     * @throws Exception SQL 文件读取失败
+     */
+    @Test
+    public void allDatabaseMigrationsShouldContainHistoryReplayIndex() throws Exception {
+        String[] databaseDirectories = {"mysql", "oracle", "dm", "postgresql", "gaussdb", "sqlserver"};
+        for (String databaseDirectory : databaseDirectories) {
+            String indexSql = readSql("src/main/resources/transactionalmq/db/migration/" + databaseDirectory
+                    + "/V3__message_history_replay_index.sql").toLowerCase();
+            assertContains(indexSql, "idx_txn_msg_his_status_update");
+            assertContains(indexSql, "txn_message_history");
+            assertContains(indexSql, "message_status, update_time, id");
+            if ("gaussdb".equals(databaseDirectory)) {
+                Assert.assertFalse(indexSql.contains("if not exists"));
+            }
+        }
+    }
+
+    /**
+     * 验证各数据库为消息表增加毫秒时间精度和与派发排序匹配的索引。
+     *
+     * @throws Exception SQL 文件读取失败
+     */
+    @Test
+    public void allDatabaseMigrationsShouldSetMillisecondPrecisionAndDispatchIndex() throws Exception {
+        String[] databaseDirectories = {"mysql", "oracle", "dm", "postgresql", "gaussdb", "sqlserver"};
+        for (String databaseDirectory : databaseDirectories) {
+            String sql = readSql("src/main/resources/transactionalmq/db/migration/" + databaseDirectory
+                    + "/V4__message_send_order.sql").toLowerCase();
+            assertContains(sql, "alter table txn_message");
+            assertContains(sql, "alter table txn_message_history");
+            assertContains(sql, "send_order " + ("sqlserver".equals(databaseDirectory) ? "nvarchar" : "varchar"));
+            assertContains(sql, "default '0'");
+            assertContains(sql, "not null");
+            assertContains(sql, "update_time");
+            assertContains(sql, "next_dispatch_time");
+            assertContains(sql, "message_status, next_dispatch_time, send_order, id");
+            assertContains(sql, "idx_txn_msg_his_status_update");
+            String fractionalType = "mysql".equals(databaseDirectory) ? "datetime(3)"
+                    : "sqlserver".equals(databaseDirectory) ? "datetime2(3)" : "timestamp(3)";
+            Assert.assertTrue("Missing millisecond type in " + databaseDirectory,
+                    sql.contains(fractionalType));
         }
     }
 
