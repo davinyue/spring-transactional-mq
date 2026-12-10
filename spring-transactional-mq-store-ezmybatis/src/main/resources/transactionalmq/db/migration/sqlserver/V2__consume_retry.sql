@@ -1,3 +1,4 @@
+-- @formatter:off
 ALTER TABLE TXN_MESSAGE ADD
     original_message_id NVARCHAR(24) NULL,
     retry_count INT NOT NULL CONSTRAINT DF_TXN_MESSAGE_RETRY_COUNT DEFAULT 0,

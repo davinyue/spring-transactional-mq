@@ -1,3 +1,4 @@
+-- @formatter:off
 CREATE TABLE IF NOT EXISTS TXN_MESSAGE (
     id VARCHAR(24) PRIMARY KEY,
     create_time TIMESTAMP NOT NULL,

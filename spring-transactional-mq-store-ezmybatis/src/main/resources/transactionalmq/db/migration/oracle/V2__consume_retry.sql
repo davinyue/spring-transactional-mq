@@ -1,3 +1,4 @@
+-- @formatter:off
 ALTER TABLE TXN_MESSAGE ADD (
     original_message_id VARCHAR2(24) NULL,
     retry_count NUMBER(10) DEFAULT 0 NOT NULL,

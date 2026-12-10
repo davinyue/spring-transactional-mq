@@ -1,3 +1,4 @@
+-- @formatter:off
 CREATE TABLE TXN_MESSAGE (
     id NVARCHAR(24) NOT NULL PRIMARY KEY,
     create_time DATETIME2 NOT NULL,

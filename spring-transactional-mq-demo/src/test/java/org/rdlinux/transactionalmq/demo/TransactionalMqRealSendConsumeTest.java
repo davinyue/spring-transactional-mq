@@ -187,9 +187,13 @@ public class TransactionalMqRealSendConsumeTest {
         ResourceDatabasePopulator populator = new ResourceDatabasePopulator(
                 new ClassPathResource("transactionalmq/db/migration/oracle/V1__init.sql"),
                 new ClassPathResource("transactionalmq/db/migration/oracle/V2__consume_retry.sql"),
-                new ClassPathResource("transactionalmq/db/migration/oracle/V3__message_history_replay_index.sql"),
-                new ClassPathResource("transactionalmq/db/migration/oracle/V4__message_send_order.sql"));
+                new ClassPathResource("transactionalmq/db/migration/oracle/V3__message_history_replay_index.sql"));
         DatabasePopulatorUtils.execute(populator, this.jdbcTemplate.getDataSource());
+
+        ResourceDatabasePopulator v4Populator = new ResourceDatabasePopulator(
+                new ClassPathResource("transactionalmq/db/migration/oracle/V4__message_send_order.sql"));
+        v4Populator.setSeparator("/");
+        DatabasePopulatorUtils.execute(v4Populator, this.jdbcTemplate.getDataSource());
     }
 
     private void dropTable(String tableName) {

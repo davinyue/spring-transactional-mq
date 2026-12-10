@@ -116,6 +116,10 @@ public class SqlEnumColumnTypeTest {
                     : "sqlserver".equals(databaseDirectory) ? "datetime2(3)" : "timestamp(3)";
             Assert.assertTrue("Missing millisecond type in " + databaseDirectory,
                     sql.contains(fractionalType));
+            if ("oracle".equals(databaseDirectory) || "dm".equals(databaseDirectory)) {
+                Assert.assertFalse("Repeated nullability in " + databaseDirectory,
+                        sql.matches("(?s).*timestamp\\(3\\)\\s+(?:not\\s+)?null\\b.*"));
+            }
         }
     }
 
